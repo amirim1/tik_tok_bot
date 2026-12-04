@@ -45,7 +45,7 @@ if not TOKEN or TOKEN == "your_bot_token_here":
 TEMP_DIR = _state_path("TEMP_DIR", "temp_videos")
 TEMP_DIR.mkdir(exist_ok=True)
 
-MAX_FILE_SIZE_MB = int(os.getenv("MAX_FILE_SIZE_MB", "50"))
+MAX_FILE_SIZE_MB = int(os.getenv("MAX_FILE_SIZE_MB", "100"))
 MAX_FILE_SIZE = MAX_FILE_SIZE_MB * 1024 * 1024
 
 RATE_LIMIT_CALLS = int(os.getenv("RATE_LIMIT_CALLS", "5"))
