@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" width="1280" height="720">
+  <!-- Медиа-скачиватель: welcome-карточка -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#4F46E5"/>
+      <stop offset="1" stop-color="#7C3AED"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1280" height="720" fill="url(#bg)"/>
+  <circle cx="1120" cy="80" r="220" fill="#FFFFFF" opacity="0.05"/>
+  <circle cx="120" cy="640" r="260" fill="#FFFFFF" opacity="0.05"/>
+  <circle cx="640" cy="360" r="330" fill="#FFFFFF" opacity="0.04"/>
+
+  <!-- иконка -->
+  <g transform="translate(512,64) scale(0.5)">
+    <rect width="512" height="512" rx="116" fill="#FFFFFF" fill-opacity="0.12"/>
+    <rect x="10" y="10" width="492" height="492" rx="108" fill="none" stroke="#FFFFFF" stroke-opacity="0.2" stroke-width="4"/>
+    <rect x="228" y="84" width="56" height="156" rx="28" fill="#FFFFFF"/>
+    <path d="M 192 234 L 320 234 L 256 324 Z" fill="#FCD34D" stroke="#FCD34D" stroke-width="26" stroke-linejoin="round"/>
+    <rect x="150" y="354" width="212" height="38" rx="19" fill="#FFFFFF"/>
+    <g fill="#6EE7B7">
+      <circle cx="368" cy="152" r="14"/>
+      <path d="M 380 150 L 380 94" stroke="#6EE7B7" stroke-width="9" stroke-linecap="round" fill="none"/>
+      <path d="M 380 94 Q 404 102 400 124 Q 398 108 380 112 Z"/>
+    </g>
+    <circle cx="126" cy="196" r="7" fill="#FFFFFF" opacity="0.5"/>
+    <path d="M 402 232 l 6 12 12 6 -12 6 -6 12 -6 -12 -12 -6 12 -6 Z" fill="#FFFFFF" opacity="0.5"/>
+  </g>
+
+  <!-- название и подпись -->
+  <text x="640" y="472" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="76" font-weight="700" fill="#FFFFFF">Медиа-скачиватель</text>
+  <text x="640" y="536" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="34" fill="#E0E7FF">видео и музыка из ссылок — прямо в Telegram</text>
+
+  <!-- поддерживаемые сервисы -->
+  <text x="640" y="618" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="27" fill="#C7D2FE">TikTok · Instagram · YouTube · SoundCloud · Яндекс Музыка · VK</text>
+
+  <!-- искры -->
+  <path d="M 214 190 l 7 14 14 7 -14 7 -7 14 -7 -14 -14 -7 14 -7 Z" fill="#FFFFFF" opacity="0.5"/>
+  <path d="M 1052 520 l 6 12 12 6 -12 6 -6 12 -6 -12 -12 -6 12 -6 Z" fill="#FFFFFF" opacity="0.45"/>
+  <circle cx="180" cy="340" r="6" fill="#FFFFFF" opacity="0.45"/>
+  <circle cx="1105" cy="220" r="5" fill="#FFFFFF" opacity="0.4"/>
+</svg>
