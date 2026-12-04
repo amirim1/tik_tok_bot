@@ -3,7 +3,7 @@
 Telegram бот для скачивания видео из TikTok, Instagram, YouTube, Twitter и других платформ.
 
 ![CI](https://github.com/amirim1/tik_tok_bot/actions/workflows/ci.yml/badge.svg)
-![Version](https://img.shields.io/badge/version-0.4.3-blue)
+![Version](https://img.shields.io/badge/version-0.5.0-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
 ## Возможности
@@ -13,22 +13,45 @@ Telegram бот для скачивания видео из TikTok, Instagram, Y
 | TikTok (через собственные API) | ✅ |
 | Instagram (Reels, посты) | ✅ |
 | YouTube / YouTube Shorts | ✅ |
+| YouTube Music (аудио) | ✅ |
 | Twitter / X | ✅ |
 | Reddit | ✅ |
 | Facebook | ✅ |
 | Pinterest | ✅ |
 | Vimeo | ✅ |
-| VK | ✅ |
+| VK (видео) | ✅ |
+| SoundCloud (аудио) | ✅ |
+| Bandcamp, Audius, Mixcloud (аудио) | ✅ |
+| Яндекс Музыка (аудио; без токена - 30-секундный фрагмент, с `YANDEX_MUSIC_TOKEN` - полный трек) | ✅ |
+| Аудио отправляется как `send_audio` (исполнитель, название, длительность, подпись с предупреждением о фрагменте) | ✅ |
 | Whitelist и управление доступом из Telegram | ✅ |
 | Rate limit с персистентностью и автоочисткой | ✅ |
 | Общий дедлайн на получение ссылки, ссылка с подписью из TikTok | ✅ |
-| Проверка контента (контейнер по содержимому: mp4/webm/mkv; SSRF-фильтр `video_url` с DNS) | ✅ |
+| Проверка контента (контейнер по содержимому: видео mp4/webm/mkv, аудио mp3/m4a/ogg/opus/flac/aac; SSRF-фильтр `media_url` с DNS) | ✅ |
 | Команда `/help` | ✅ |
 | Graceful shutdown (SIGTERM/SIGINT: до 10 с на завершение загрузок) | ✅ |
 | Автоустановка одной командой | ✅ |
 | Docker (non-root, .dockerignore) | ✅ |
 | systemd автозапуск | ✅ |
 | CI: ruff + pytest (Python 3.11-3.13, 3.14 - экспериментально) | ✅ |
+
+### Музыка: что нужно знать
+
+- **Яндекс Музыка.** Публичный API без токена отдаёт только 30-секундный фрагмент
+  (`preview=true`); бот честно помечает такой файл в подписи. Для полных треков
+  добавьте `YANDEX_MUSIC_TOKEN` в `.env` на телефоне - токен получают по ссылке
+  из `.env.example` (OAuth Яндекс с client_id официального клиента Музыки).
+  Поддержаны ссылки вида `music.yandex.ru/album/<id>/track/<id>`; альбомы и
+  плейлисты целиком не скачиваются - бот подскажет, что прислать отдельный трек.
+- **VK Музыка не поддерживается**: аудио ВК отдаёт только по токену аккаунта,
+  публичного API нет. Бот отвечает объяснением, видео VK работает как раньше.
+- **Spotify не поддерживается**: аудио защищено DRM. Инструменты вроде spotDL
+  на самом деле качают с YouTube по метаданным - тот же результат даёт
+  уже работающая ссылка YouTube/YouTube Music.
+- **SoundCloud** зависит от сети: из некоторых сетей/регионов soundcloud.com
+  недоступен (бот вернёт ошибку загрузки).
+- Треки до `MAX_AUDIO_SIZE_MB` (по умолчанию 50 МБ), контейнер определяется по
+  содержимому, расширение выставляется по факту (mp3/m4a/ogg/opus/flac/aac).
 
 ## Быстрая установка (одной командой)
 
@@ -118,6 +141,8 @@ sudo systemctl enable --now tik-tok-bot
 | `ALLOWED_USERS_FILE` | `allowed_users.json` | Хранилище текущего whitelist, не попадает в Git |
 | `DOWNLOAD_TIMEOUT` | `30` | Таймаут загрузки и сетевой таймаут yt-dlp (сек) |
 | `GET_VIDEO_DEADLINE` | `120` | Общий дедлайн на получение прямой ссылки (сек); затем пользователь получает «Превышено время получения ссылки» |
+| `YANDEX_MUSIC_TOKEN` | (пусто) | OAuth-токен Яндекс Музыки для полных треков; без него - только 30-секундные фрагменты (см. `.env.example`) |
+| `MAX_AUDIO_SIZE_MB` | `50` | Максимальный размер аудиофайла |
 | `LOG_FILE` | `bot.log` | Файл лога (root-хендлеры пишут и в файл, и в stdout/stderr) |
 
 `LOG_FILE`, `TEMP_DIR`, `RATE_LIMIT_FILE`, `ALLOWED_USERS_FILE` считаются от каталога проекта (каталог `main.py`), а не от текущего каталога запуска: бот можно запускать из любого места. Абсолютный путь из переменной берётся как есть. При первом старте после v0.4.2 файлы `rate_limit.json` и `allowed_users.json` из каталога запуска копируются в каталог проекта (старые не удаляются).
@@ -147,7 +172,7 @@ sudo systemctl enable --now tik-tok-bot
 ```bash
 pip install -r requirements-dev.txt
 ruff check .   # линт
-pytest         # тесты (127 шт.; сеть в тестах запрещена)
+pytest         # тесты (154 шт.; сеть в тестах запрещена)
 ```
 
 ## История версий

@@ -1,10 +1,13 @@
+import os
 import socket
+import time
 
 import pytest
 
 import src.utils as utils
 from src.utils import (
     check_access,
+    detect_audio_container,
     detect_video_container,
     extract_hostname,
     extract_url,
@@ -295,3 +298,72 @@ class TestCheckAccess:
         assert not check_access(123)
         assert not revoke_access(999)
         assert check_access(999)
+
+
+class TestDetectAudioContainer:
+    def test_mp3_id3(self, tmp_path):
+        f = tmp_path / "t.mp3"
+        f.write_bytes(b'ID3\x04\x00\x00\x00\x00\x00\x00' + b'\x00' * 32)
+        assert detect_audio_container(f) == "mp3"
+
+    def test_mp3_raw_frame(self, tmp_path):
+        f = tmp_path / "t.bin"
+        f.write_bytes(b'\xff\xfb\x90\x00' + b'\x00' * 32)
+        assert detect_audio_container(f) == "mp3"
+
+    def test_m4a(self, tmp_path):
+        f = tmp_path / "t.bin"
+        f.write_bytes(b'\x00\x00\x00\x20ftypM4A \x00\x00\x00\x00' + b'\x00' * 32)
+        assert detect_audio_container(f) == "m4a"
+
+    def test_ogg_opus(self, tmp_path):
+        f = tmp_path / "t.bin"
+        f.write_bytes(b'OggS\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00OpusHead' + b'\x00' * 32)
+        assert detect_audio_container(f) == "opus"
+
+    def test_ogg_vorbis(self, tmp_path):
+        f = tmp_path / "t.bin"
+        f.write_bytes(b'OggS\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x01vorbis' + b'\x00' * 32)
+        assert detect_audio_container(f) == "ogg"
+
+    def test_flac(self, tmp_path):
+        f = tmp_path / "t.bin"
+        f.write_bytes(b'fLaC\x00\x00\x00\x22' + b'\x00' * 32)
+        assert detect_audio_container(f) == "flac"
+
+    def test_aac_adts(self, tmp_path):
+        f = tmp_path / "t.bin"
+        f.write_bytes(b'\xff\xf1\x50\x80' + b'\x00' * 32)
+        assert detect_audio_container(f) == "aac"
+
+    def test_not_audio(self, tmp_path):
+        f = tmp_path / "t.bin"
+        f.write_bytes(b'<html><body>hi</body></html>')
+        assert detect_audio_container(f) is None
+
+    def test_empty_file(self, tmp_path):
+        f = tmp_path / "t.bin"
+        f.write_bytes(b"")
+        assert detect_audio_container(f) is None
+
+
+class TestVkAudioDetection:
+    def test_vk_audio_path(self):
+        assert match_service("https://vk.com/audio123_456") == "vk_audio"
+        assert match_service("https://m.vk.com/audio?z=audio123") == "vk_audio"
+
+    def test_vk_video_path_unchanged(self):
+        assert match_service("https://vk.com/video-123_456") == "vk"
+        assert match_service("https://vk.com/clip-123_456") == "vk"
+
+    def test_cleanup_deletes_audio_files(self, tmp_path, monkeypatch):
+        old = tmp_path / "old.mp3"
+        new = tmp_path / "new.m4a"
+        old.write_bytes(b"ID3")
+        new.write_bytes(b"ID3")
+        past = time.time() - 10 * 60
+        os.utime(old, (past, past))
+        monkeypatch.setattr(utils, "TEMP_DIR", tmp_path)
+        utils.cleanup_old_files(max_age_minutes=5)
+        assert not old.exists()
+        assert new.exists()

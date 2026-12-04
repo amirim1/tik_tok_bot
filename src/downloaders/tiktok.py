@@ -40,7 +40,8 @@ class TikTokDownloader(BaseDownloader):
             data = r.json()
             if data.get("videoUrl"):
                 return {
-                    "video_url": data["videoUrl"],
+                    "media_url": data["videoUrl"],
+                    "media_type": "video",
                     "author": data.get("author", {}).get("nickname", "Unknown"),
                     "description": data.get("desc", ""),
                 }
@@ -60,7 +61,8 @@ class TikTokDownloader(BaseDownloader):
             d = data.get("data", {})
             if d.get("play"):
                 return {
-                    "video_url": d["play"],
+                    "media_url": d["play"],
+                    "media_type": "video",
                     "author": d.get("author", {}).get("unique_id", "Unknown"),
                     "description": d.get("title", ""),
                 }
@@ -94,7 +96,8 @@ class TikTokDownloader(BaseDownloader):
                 author_el = soup.select_one('.video-author, .author-name, .username')
                 desc_el = soup.select_one('.video-description, .description, .caption')
                 return {
-                    "video_url": link['href'],
+                    "media_url": link['href'],
+                    "media_type": "video",
                     "author": author_el.get_text(strip=True) if author_el else "Unknown",
                     "description": desc_el.get_text(strip=True) if desc_el else "",
                 }
@@ -102,11 +105,11 @@ class TikTokDownloader(BaseDownloader):
             logger.warning(f"snaptik failed: {e}")
         return None
 
-    def get_video(self, url: str, deadline: float | None = None) -> dict | None:
+    def get_media(self, url: str, deadline: float | None = None) -> dict | None:
         # TikTok's web/API endpoints change frequently. yt-dlp is the primary
         # path because it follows the redirect and handles the current browser
         # challenge when curl-cffi is installed.
-        result = self._ytdlp.get_video(url, deadline)
+        result = self._ytdlp.get_media(url, deadline)
         if result:
             logger.info("TikTok success via yt-dlp")
             return result

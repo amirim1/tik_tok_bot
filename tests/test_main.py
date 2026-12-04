@@ -14,7 +14,7 @@ class FakeDownloader:
         self.error = error
         self.calls = []
 
-    def get_video(self, url, deadline=None):
+    def get_media(self, url, deadline=None):
         self.calls.append((url, deadline))
         if self.error:
             raise self.error
@@ -33,6 +33,7 @@ class FakeBot:
         self.replies = []
         self.edits = []
         self.sent = []
+        self.audios = []
         self.status_id = 900
 
     def reply_to(self, message, text):
@@ -46,6 +47,9 @@ class FakeBot:
     def send_video(self, chat_id, vf, **kwargs):
         self.sent.append(os.path.basename(vf.name))
 
+    def send_audio(self, chat_id, af, **kwargs):
+        self.audios.append((os.path.basename(af.name), kwargs))
+
 
 def setup_handler(monkeypatch, tmp_path, downloader):
     """Собирает цепочку декораторов вокруг настоящего обработчика на фиктивном боте:
@@ -58,6 +62,7 @@ def setup_handler(monkeypatch, tmp_path, downloader):
     monkeypatch.setattr(utils, "_user_requests", {})
     monkeypatch.setattr(utils, "RATE_LIMIT_FILE", str(tmp_path / "rl.json"))
     monkeypatch.setattr(main, "get_downloader", lambda url: (downloader, "tiktok") if "tiktok.com" in url else (None, None))
+    monkeypatch.setattr(main, "unsupported_reason", lambda url: None)
     monkeypatch.setattr(main, "is_safe_video_url", lambda url: True)
     monkeypatch.setattr(main, "TEMP_DIR", tmp_path)
     monkeypatch.setattr(main, "cleanup_old_files", lambda *args, **kwargs: None)
@@ -79,7 +84,7 @@ class TestUrlExtraction:
         handler(make_message(text))
 
         assert downloader.calls[0][0] == "https://www.tiktok.com/@user/video/123?is_from_webapp=1"
-        assert bot.edits and "Не удалось получить видео" in bot.edits[0]
+        assert bot.edits and "Не удалось получить файл" in bot.edits[0]
 
     def test_plain_url_still_works(self, monkeypatch, tmp_path):
         downloader = FakeDownloader(result=None)
@@ -119,7 +124,7 @@ class TestGetVideoDeadline:
         assert before + main.GET_VIDEO_DEADLINE <= deadline <= time.monotonic() + main.GET_VIDEO_DEADLINE
 
     def test_timeout_message(self, monkeypatch, tmp_path):
-        downloader = FakeDownloader(error=TimeoutError("get_video deadline exceeded"))
+        downloader = FakeDownloader(error=TimeoutError("get_media deadline exceeded"))
         bot, handler = setup_handler(monkeypatch, tmp_path, downloader)
 
         handler(make_message("https://vt.tiktok.com/ZSdjx4HkR/"))
@@ -127,12 +132,24 @@ class TestGetVideoDeadline:
         assert len(bot.edits) == 1
         assert "Превышено время" in bot.edits[0]
 
+    def test_media_unavailable_message_shown_verbatim(self, monkeypatch, tmp_path):
+        reason = "Это плейлист. Пришли ссылку на отдельный трек."
+        downloader = FakeDownloader(error=main.MediaUnavailable(reason))
+        bot, handler = setup_handler(monkeypatch, tmp_path, downloader)
+
+        handler(make_message("https://vt.tiktok.com/ZSdjx4HkR/"))
+
+        assert bot.edits == [reason]
+
 
 class TestVideoContainer:
-    def _run_download(self, monkeypatch, tmp_path, content):
-        downloader = FakeDownloader(result={
-            "video_url": "https://cdn.example.com/x", "author": "a", "description": "d",
-        })
+    VIDEO_RESULT = {
+        "media_url": "https://cdn.example.com/x", "media_type": "video",
+        "author": "a", "description": "d",
+    }
+
+    def _run_download(self, monkeypatch, tmp_path, content, result=None):
+        downloader = FakeDownloader(result=result or self.VIDEO_RESULT)
         bot, handler = setup_handler(monkeypatch, tmp_path, downloader)
 
         class FakeResponse:
@@ -172,6 +189,57 @@ class TestVideoContainer:
         assert bot.sent == []
         assert "некорректный файл" in bot.edits[-1]
         assert list(directory.glob("*.mp4")) == []
+
+
+class TestAudioPipeline:
+    AUDIO_RESULT = {
+        "media_url": "https://cdn.example.com/track", "media_type": "audio",
+        "author": "Artist", "performer": "Artist", "title": "Song",
+        "description": "Artist - Song", "duration": 193,
+    }
+
+    def test_audio_is_sent_via_send_audio(self, monkeypatch, tmp_path):
+        bot, _ = self._run_audio(monkeypatch, tmp_path, b'ID3\x04\x00\x00\x00\x00\x00\x00' + b'\x00' * 16)
+        assert len(bot.audios) == 1
+        name, kwargs = bot.audios[0]
+        assert name.endswith(".mp3")
+        assert kwargs["performer"] == "Artist"
+        assert kwargs["title"] == "Song"
+        assert kwargs["duration"] == 193
+        assert bot.sent == []
+
+    def test_audio_preview_warning_in_caption(self, monkeypatch, tmp_path):
+        result = dict(self.AUDIO_RESULT, is_preview=True)
+        bot, _ = self._run_audio(monkeypatch, tmp_path, b'ID3\x04\x00\x00\x00\x00\x00\x00' + b'\x00' * 16, result)
+        _, kwargs = bot.audios[0]
+        assert "30-секундный" in kwargs["caption"]
+
+    def test_audio_garbage_is_rejected(self, monkeypatch, tmp_path):
+        bot, directory = self._run_audio(monkeypatch, tmp_path, b"<html>not audio</html>")
+        assert bot.audios == []
+        assert "некорректный файл" in bot.edits[-1]
+        assert list(directory.glob("*.mp3")) == []
+
+    def _run_audio(self, monkeypatch, tmp_path, content, result=None):
+        downloader = FakeDownloader(result=result or self.AUDIO_RESULT)
+        bot, handler = setup_handler(monkeypatch, tmp_path, downloader)
+
+        class FakeResponse:
+            status_code = 200
+            headers = {}
+
+            def iter_content(self, chunk_size):
+                yield content
+
+            def raise_for_status(self):
+                pass
+
+            def close(self):
+                pass
+
+        monkeypatch.setattr(main.requests, "get", lambda *args, **kwargs: FakeResponse())
+        handler(make_message("https://vt.tiktok.com/ZSdjx4HkR/"))
+        return bot, tmp_path
 
 
 class TestGracefulShutdown:

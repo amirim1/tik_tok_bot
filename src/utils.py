@@ -183,13 +183,33 @@ SERVICE_DOMAINS: dict[str, list[str]] = {
     "tiktok": ["tiktok.com"],
     "instagram": ["instagram.com", "instagr.am"],
     "youtube": ["youtube.com", "youtu.be"],
+    "youtube_music": ["music.youtube.com"],
     "twitter": ["twitter.com", "x.com"],
     "reddit": ["reddit.com", "redd.it"],
     "facebook": ["facebook.com", "fb.watch", "fb.com"],
     "pinterest": ["pinterest.com", "pin.it"],
     "vimeo": ["vimeo.com"],
     "vk": ["vk.com"],
+    "yandex_music": [
+        "music.yandex.ru", "music.yandex.com", "music.yandex.kz",
+        "music.yandex.ua", "music.yandex.by",
+    ],
+    "soundcloud": ["soundcloud.com", "soundcloud.app.goo.gl"],
+    "bandcamp": ["bandcamp.com"],
+    "audius": ["audius.co"],
+    "mixcloud": ["mixcloud.com"],
 }
+
+# Если подходят несколько доменов, побеждает самый длинный: music.youtube.com -
+# это youtube_music, а не youtube (порядок объявления тут не помогает, нужен
+# именно выбор по длине домена).
+_DOMAINS_BY_LENGTH = sorted(
+    ((domain, name) for name, domains in SERVICE_DOMAINS.items() for domain in domains),
+    key=lambda pair: -len(pair[0]),
+)
+
+# Музыка ВКонтакте: домен тот же, что у видео, различает путь.
+VK_AUDIO_RE = re.compile(r"^/audio", re.IGNORECASE)
 
 
 def extract_hostname(url) -> str | None:
@@ -211,11 +231,24 @@ def match_service(url) -> str | None:
     hostname = extract_hostname(url)
     if not hostname:
         return None
-    for name, domains in SERVICE_DOMAINS.items():
-        for d in domains:
-            if hostname == d or hostname.endswith("." + d):
-                return name
+    for domain, name in _DOMAINS_BY_LENGTH:
+        if hostname == domain or hostname.endswith("." + domain):
+            if name == "vk" and _is_vk_audio(url):
+                return "vk_audio"
+            return name
     return None
+
+
+def _is_vk_audio(url) -> bool:
+    """vk.com/audio-... - музыка, а не видео: у yt-dlp для неё нет экстрактора,
+    и бот должен ответить понятным отказом, а не «не удалось получить видео»."""
+    candidate = url.strip()
+    if "://" not in candidate:
+        candidate = "https://" + candidate
+    try:
+        return bool(VK_AUDIO_RE.match(urlparse(candidate).path or ""))
+    except ValueError:
+        return False
 
 
 def validate_url(url: str) -> bool:
@@ -246,6 +279,32 @@ def detect_video_container(file_path) -> str | None:
 
 def is_valid_mp4(file_path) -> bool:
     return detect_video_container(file_path) == "mp4"
+
+
+# Сигнатуры аудиоконтейнеров по первым байтам: ID3-тег (mp3), кадр MPEG (mp3),
+# ftyp (m4a/mp4-аудио), OggS (opus/ogg), fLaC, ADTS-кадр (aac).
+def detect_audio_container(file_path) -> str | None:
+    """Аудиоконтейнер по содержимому файла: mp3, m4a, ogg, opus, flac, aac; None - не аудио."""
+    try:
+        with open(file_path, 'rb') as f:
+            header = f.read(4096)
+    except Exception:
+        return None
+    if not header:
+        return None
+    if header[:3] == b'ID3':
+        return 'mp3'
+    if header[:4] == b'fLaC':
+        return 'flac'
+    if header[:4] == b'OggS':
+        return 'opus' if b'OpusHead' in header else 'ogg'
+    if len(header) >= 12 and header[4:8] == b'ftyp':
+        return 'm4a'
+    # Кадр MPEG audio: 11 единичных бит синхрослова.
+    if len(header) >= 2 and header[0] == 0xFF and (header[1] & 0xE0) == 0xE0:
+        # Слой 0 (биты 2-1) - это ADTS/AAC, у MPEG audio слои 1-3.
+        return 'aac' if (header[1] & 0x06) == 0 else 'mp3'
+    return None
 
 
 def _is_forbidden_ip(ip) -> bool:
@@ -350,14 +409,17 @@ def cleanup_old_files(max_age_minutes: int = 5):
         deleted = 0
         # До v0.4.3 temp_videos был относителен cwd запуска: подчищаем и старый.
         directories = {Path(TEMP_DIR), Path.cwd() / "temp_videos"}
+        # mp3/m4a/ogg/flac/aac - музыка из музыкальных сервисов, не только видео.
+        patterns = ("*.mp4", "*.webm", "*.mkv", "*.mp3", "*.m4a", "*.ogg", "*.opus", "*.flac", "*.aac")
         for directory in directories:
-            for fp in directory.glob("*.mp4"):
-                try:
-                    if fp.stat().st_mtime < cutoff:
-                        fp.unlink()
-                        deleted += 1
-                except Exception as e:
-                    logger.error(f"Error deleting {fp}: {e}")
+            for pattern in patterns:
+                for fp in directory.glob(pattern):
+                    try:
+                        if fp.stat().st_mtime < cutoff:
+                            fp.unlink()
+                            deleted += 1
+                    except Exception as e:
+                        logger.error(f"Error deleting {fp}: {e}")
         if deleted:
             logger.info(f"Cleaned {deleted} old files")
     except Exception as e:

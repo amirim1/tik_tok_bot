@@ -15,6 +15,8 @@ from src.config import (
     ADMIN_USER_ID,
     DOWNLOAD_TIMEOUT,
     GET_VIDEO_DEADLINE,
+    MAX_AUDIO_SIZE,
+    MAX_AUDIO_SIZE_MB,
     MAX_FILE_SIZE,
     MAX_FILE_SIZE_MB,
     RATE_LIMIT_CALLS,
@@ -23,10 +25,12 @@ from src.config import (
     TOKEN,
     logger,
 )
-from src.downloaders import close_all, get_downloader
+from src.downloaders import close_all, get_downloader, unsupported_reason
+from src.downloaders.base import MediaUnavailable
 from src.utils import (
     check_access,
     cleanup_old_files,
+    detect_audio_container,
     detect_video_container,
     extract_url,
     grant_access,
@@ -45,16 +49,20 @@ _shutting_down = threading.Event()
 
 SUPPORTED_SERVICES = [
     "TikTok", "Instagram (Reels, посты)", "YouTube / YouTube Shorts",
-    "Twitter / X", "Reddit", "Facebook", "Pinterest", "Vimeo", "VK",
+    "Twitter / X", "Reddit", "Facebook", "Pinterest", "Vimeo", "VK (видео)",
+    "YouTube Music", "SoundCloud", "Bandcamp", "Audius", "Mixcloud", "Яндекс Музыка",
 ]
 
 HELP_TEXT = (
     "*Как пользоваться*\n"
-    "Пришли ссылку на видео (TikTok, YouTube, Instagram…) - просто вставь её в чат.\n\n"
+    "Пришли ссылку на видео или трек (TikTok, YouTube, SoundCloud, Яндекс Музыка…) - "
+    "просто вставь её в чат.\n\n"
     "*Ограничения:*\n"
     f"• Лимит: {RATE_LIMIT_CALLS} запросов за {RATE_LIMIT_WINDOW} с\n"
-    f"• Максимальный размер видео: {MAX_FILE_SIZE_MB} МБ\n"
-    "• Видео должно быть публичным\n\n"
+    f"• Максимальный размер файла: {MAX_FILE_SIZE_MB} МБ\n"
+    "• Контент должен быть публичным\n\n"
+    "*Музыка:*\n"
+    "Яндекс Музыка без токена отдаёт только 30-секундный фрагмент трека.\n\n"
     "*Для админа:*\n"
     "/access add|remove|list - управление доступом"
 )
@@ -72,8 +80,8 @@ def build_start_text() -> str:
     """Стартовая карточка /start; используется и для кнопки «Назад»."""
     services_list = "\n".join(f"• {s}" for s in SUPPORTED_SERVICES)
     return (
-        "*Привет! Я бот для скачивания видео*\n\n"
-        "Просто отправь ссылку на видео — я скачаю его для тебя.\n\n"
+        "*Привет! Я бот для скачивания видео и музыки*\n\n"
+        "Просто отправь ссылку — я скачаю файл для тебя.\n\n"
         "*Поддерживаемые платформы:*\n"
         f"{services_list}\n\n"
         f"*Максимальный размер:* {MAX_FILE_SIZE_MB}MB\n"
@@ -236,6 +244,48 @@ def require_access(bot_instance):
     return decorator
 
 
+def _build_caption(media_info: dict, is_audio: bool) -> str:
+    desc = media_info.get('description', '') or ''
+    if is_audio:
+        cap = f"Исполнитель: {media_info.get('performer') or media_info.get('author') or 'unknown'}\n"
+        title = media_info.get('title') or ''
+        if title:
+            cap += f"Трек: {title}\n"
+    else:
+        cap = f"Автор: @{media_info.get('author', 'unknown')}\n"
+    if desc:
+        if len(desc) > 150:
+            desc = desc[:150] + "…"
+        cap += f"{desc}\n"
+    if media_info.get("is_preview"):
+        cap += "\n⚠️ Это 30-секундный фрагмент: для полного трека нужен токен Яндекс Музыки.\n"
+    cap += "\nСкачано через Downloader Bot"
+    return cap
+
+
+def _send_video(message, media_path, media_info: dict) -> None:
+    with open(media_path, 'rb') as vf:
+        bot.send_video(
+            message.chat.id, vf,
+            caption=_build_caption(media_info, is_audio=False),
+            supports_streaming=True,
+            timeout=60,
+        )
+
+
+def _send_audio(message, media_path, media_info: dict) -> None:
+    kwargs = {
+        "caption": _build_caption(media_info, is_audio=True),
+        "performer": (media_info.get("performer") or media_info.get("author") or "Unknown")[:64],
+        "title": (media_info.get("title") or media_info.get("description") or "Track")[:64],
+        "timeout": 60,
+    }
+    if media_info.get("duration"):
+        kwargs["duration"] = int(media_info["duration"])
+    with open(media_path, 'rb') as af:
+        bot.send_audio(message.chat.id, af, **kwargs)
+
+
 @bot.message_handler(func=lambda m: True)
 @require_access(bot)
 @rate_limit(bot)
@@ -251,13 +301,17 @@ def handle_video_request(message):
     if "://" not in url and "." not in url[:30]:
         bot.reply_to(
             message,
-            "Пришли ссылку на видео (TikTok, YouTube, Instagram…) - "
+            "Пришли ссылку на видео или трек (TikTok, YouTube, SoundCloud…) - "
             "просто вставь её в чат",
         )
         return
 
     downloader, service_name = get_downloader(url)
     if not downloader:
+        reason = unsupported_reason(url)
+        if reason:
+            bot.reply_to(message, reason)
+            return
         bot.reply_to(
             message,
             "Эта платформа пока не поддерживается.\n\n"
@@ -267,88 +321,93 @@ def handle_video_request(message):
         return
 
     status_msg = bot.reply_to(message, "⏳ Обрабатываю…")
-    video_path = None
+    media_path = None
 
     try:
         logger.info(f"Request from {message.from_user.id} [{service_name}]: {url}")
-        video_info = downloader.get_video(url, deadline=time.monotonic() + GET_VIDEO_DEADLINE)
+        media_info = downloader.get_media(url, deadline=time.monotonic() + GET_VIDEO_DEADLINE)
 
-        if not video_info or not is_safe_video_url(video_info.get("video_url")):
+        if not media_info or not is_safe_video_url(media_info.get("media_url")):
             safe_edit(
                 message.chat.id, status_msg.message_id,
-                "Не удалось получить видео.\n\n"
+                "Не удалось получить файл.\n\n"
                 "Возможные причины:\n"
-                "• Видео недоступно или удалено\n"
-                "• Видео приватное\n"
+                "• Материал недоступен или удалён\n"
+                "• Материал приватный\n"
                 "• Временные проблемы с сервисом",
             )
             return
+
+        is_audio = media_info.get("media_type") == "audio"
+        size_limit = MAX_AUDIO_SIZE if is_audio else MAX_FILE_SIZE
+        size_limit_mb = MAX_AUDIO_SIZE_MB if is_audio else MAX_FILE_SIZE_MB
+        kind = "Трек" if is_audio else "Видео"
 
         safe_edit(
             message.chat.id, status_msg.message_id,
             "⬇️ Загружаю…",
         )
 
-        video_url = video_info["video_url"]
+        media_url = media_info["media_url"]
         # Редиректы проходим вручную: allow_redirects=False не даёт requests
         # увести скачивание на внутренний адрес в обход is_safe_video_url (SSRF).
         redirects_left = 2
         while True:
             vr = requests.get(
-                video_url,
-                headers=video_info.get("http_headers"),
-                cookies=video_info.get("cookies"),
+                media_url,
+                headers=media_info.get("http_headers"),
+                cookies=media_info.get("cookies"),
                 stream=True,
                 timeout=DOWNLOAD_TIMEOUT,
                 allow_redirects=False,
             )
             if vr.status_code not in (301, 302, 303, 307, 308) or redirects_left == 0:
                 break
-            next_url = urljoin(video_url, vr.headers.get("Location") or "")
+            next_url = urljoin(media_url, vr.headers.get("Location") or "")
             vr.close()
             if not is_safe_video_url(next_url):
                 safe_edit(
                     message.chat.id, status_msg.message_id,
-                    "Не удалось получить видео.\n\n"
+                    "Не удалось получить файл.\n\n"
                     "Возможные причины:\n"
-                    "• Видео недоступно или удалено\n"
-                    "• Видео приватное\n"
+                    "• Материал недоступен или удалён\n"
+                    "• Материал приватный\n"
                     "• Временные проблемы с сервисом",
                 )
                 return
             redirects_left -= 1
-            video_url = next_url
+            media_url = next_url
 
         vr.raise_for_status()
 
         cl = vr.headers.get('content-length')
-        if cl and int(cl) > MAX_FILE_SIZE:
+        if cl and int(cl) > size_limit:
             safe_edit(
                 message.chat.id, status_msg.message_id,
-                f"Видео слишком большое ({int(cl) // (1024 * 1024)}MB). "
-                f"Максимум: {MAX_FILE_SIZE_MB}MB",
+                f"{kind} слишком {'большой' if is_audio else 'большое'} "
+                f"({int(cl) // (1024 * 1024)}MB). Максимум: {size_limit_mb}MB",
             )
             return
 
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        author = re.sub(r"[^\w-]", "", str(video_info.get("author") or "unknown"))[:40] or "unknown"
-        video_path = TEMP_DIR / f"{author}-{message.message_id}-{timestamp}.mp4"
+        author = re.sub(r"[^\w-]", "", str(media_info.get("author") or "unknown"))[:40] or "unknown"
+        media_path = TEMP_DIR / f"{author}-{message.message_id}-{timestamp}.{'m4a' if is_audio else 'mp4'}"
 
         downloaded = 0
         next_progress = 5 * 1024 * 1024
-        with open(video_path, 'wb') as f:
+        with open(media_path, 'wb') as f:
             for chunk in vr.iter_content(1024 * 1024):
                 if _shutting_down.is_set():
                     raise ShutdownRequested
                 if chunk:
                     f.write(chunk)
                     downloaded += len(chunk)
-                    if downloaded > MAX_FILE_SIZE:
-                        video_path.unlink(missing_ok=True)
-                        video_path = None
+                    if downloaded > size_limit:
+                        media_path.unlink(missing_ok=True)
+                        media_path = None
                         safe_edit(
                             message.chat.id, status_msg.message_id,
-                            f"Видео превышает {MAX_FILE_SIZE_MB}MB",
+                            f"{kind} превышает {size_limit_mb}MB",
                         )
                         return
 
@@ -359,53 +418,47 @@ def handle_video_request(message):
                         )
                         next_progress += 5 * 1024 * 1024
 
-        container = detect_video_container(video_path)
+        # Контейнер по содержимому: сервисы отдают разное, а Telegram определяет
+        # тип файла по расширению, которое мы ставим уже после проверки.
+        container = detect_audio_container(media_path) if is_audio else detect_video_container(media_path)
         if container is None:
-            video_path.unlink(missing_ok=True)
-            video_path = None
+            media_path.unlink(missing_ok=True)
+            media_path = None
             safe_edit(
                 message.chat.id, status_msg.message_id,
                 "Получен некорректный файл. Попробуйте другую ссылку.",
             )
             return
-        if container != "mp4":
-            # Расширение по факту (webm/mkv от yt-dlp), чтобы Telegram не считал
-            # контейнер по расширению.
-            renamed_path = video_path.with_suffix(f".{container}")
-            video_path.rename(renamed_path)
-            video_path = renamed_path
+        expected_suffix = f".{container}"
+        if media_path.suffix != expected_suffix:
+            renamed_path = media_path.with_suffix(expected_suffix)
+            media_path.rename(renamed_path)
+            media_path = renamed_path
 
         safe_edit(
             message.chat.id, status_msg.message_id,
             "📤 Отправляю…",
         )
 
-        with open(video_path, 'rb') as vf:
-            desc = video_info.get('description', '')
-            cap = f"Автор: @{video_info.get('author', 'unknown')}\n"
-            if desc:
-                if len(desc) > 150:
-                    desc = desc[:150] + "…"
-                cap += f"{desc}\n"
-            cap += "\nСкачано через Downloader Bot"
-            bot.send_video(
-                message.chat.id, vf,
-                caption=cap,
-                supports_streaming=True,
-                timeout=60,
-            )
+        if is_audio:
+            _send_audio(message, media_path, media_info)
+        else:
+            _send_video(message, media_path, media_info)
 
         try:
             bot.delete_message(message.chat.id, status_msg.message_id)
         except Exception:
             pass
 
-        logger.info(f"Video sent to {message.from_user.id}")
+        logger.info(f"{'Audio' if is_audio else 'Video'} sent to {message.from_user.id}")
 
+    except MediaUnavailable as e:
+        logger.info(f"Media unavailable for {url}: {e}")
+        safe_edit(message.chat.id, status_msg.message_id, str(e))
     except ShutdownRequested:
         logger.info(f"Download aborted by shutdown: {url}")
     except TimeoutError:
-        logger.warning(f"get_video deadline exceeded ({GET_VIDEO_DEADLINE}s): {url}")
+        logger.warning(f"get_media deadline exceeded ({GET_VIDEO_DEADLINE}s): {url}")
         safe_edit(
             message.chat.id, status_msg.message_id,
             f"Превышено время получения ссылки ({GET_VIDEO_DEADLINE} с). Попробуйте ещё раз.",
@@ -426,11 +479,11 @@ def handle_video_request(message):
         logger.error(f"Unexpected error: {e}", exc_info=True)
         safe_edit(message.chat.id, status_msg.message_id, "Произошла ошибка.")
     finally:
-        if video_path and video_path.exists():
+        if media_path and media_path.exists():
             try:
-                video_path.unlink()
+                media_path.unlink()
             except Exception as e:
-                logger.error(f"Error deleting {video_path}: {e}")
+                logger.error(f"Error deleting {media_path}: {e}")
         cleanup_old_files()
 
 
