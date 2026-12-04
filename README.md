@@ -1,6 +1,10 @@
 # Downloader Bot
 
-Telegram бот для скачивания видео из TikTok, Instagram, YouTube, Twitter и других платформ.
+<p align="center">
+  <img src="docs/logo-banner.svg" alt="Медиа-скачиватель — видео и музыка из ссылок, прямо в Telegram" width="720">
+</p>
+
+Telegram-бот «Медиа-скачиватель»: видео и музыка из ссылок — прямо в Telegram.
 
 ![CI](https://github.com/amirim1/tik_tok_bot/actions/workflows/ci.yml/badge.svg)
 ![Version](https://img.shields.io/badge/version-0.5.0-blue)
