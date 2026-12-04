@@ -42,6 +42,11 @@ if not TOKEN or TOKEN == "your_bot_token_here":
     logger.error("TELEGRAM_BOT_TOKEN not set!")
     exit(1)
 
+# Адрес Bot API. Пусто - облачный https://api.telegram.org (лимит отправки 50 МБ).
+# Иначе - базовый URL локального Bot API server, напр. http://127.0.0.1:8081.
+# Локальный сервер, запущенный с --local, поднимает лимит отправки до 2000 МБ.
+TELEGRAM_API_URL = os.getenv("TELEGRAM_API_URL", "").strip().rstrip("/")
+
 TEMP_DIR = _state_path("TEMP_DIR", "temp_videos")
 TEMP_DIR.mkdir(exist_ok=True)
 

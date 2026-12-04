@@ -9,6 +9,7 @@ from urllib.parse import urljoin
 
 import requests
 import telebot
+from telebot import apihelper
 
 import src
 from src.config import (
@@ -21,6 +22,7 @@ from src.config import (
     MAX_FILE_SIZE_MB,
     RATE_LIMIT_CALLS,
     RATE_LIMIT_WINDOW,
+    TELEGRAM_API_URL,
     TEMP_DIR,
     TOKEN,
     logger,
@@ -40,6 +42,15 @@ from src.utils import (
     rate_limit,
     revoke_access,
 )
+
+if TELEGRAM_API_URL:
+    # Локальный Bot API server (обычно http://127.0.0.1:8081, режим --local).
+    # pyTelegramBotAPI собирает URL из шаблонов apihelper, поэтому переключаем их
+    # до создания TeleBot. FILE_URL нужен для getFile (мы им не пользуемся, но
+    # держим согласованным, иначе один запрос ушёл бы в облако).
+    apihelper.API_URL = f"{TELEGRAM_API_URL}/bot{{0}}/{{1}}"
+    apihelper.FILE_URL = f"{TELEGRAM_API_URL}/file/bot{{0}}/{{1}}"
+    logger.info(f"Using local Bot API server: {TELEGRAM_API_URL}")
 
 bot = telebot.TeleBot(TOKEN)
 

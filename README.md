@@ -138,6 +138,7 @@ sudo systemctl enable --now tik-tok-bot
 | `TELEGRAM_BOT_TOKEN` | — | **Обязательно.** Токен бота |
 | `LOG_LEVEL` | `INFO` | Уровень логирования |
 | `MAX_FILE_SIZE_MB` | `100` | Максимальный размер видео |
+| `TELEGRAM_API_URL` | (пусто) | Базовый URL Bot API. Пусто - облачный `api.telegram.org`; для локального Bot API server - напр. `http://127.0.0.1:8081` (см. ниже) |
 | `RATE_LIMIT_CALLS` | `5` | Лимит запросов на пользователя |
 | `RATE_LIMIT_WINDOW` | `60` | Окно лимита (сек) |
 | `ADMIN_USER_ID` | — | **Обязательно.** Telegram ID администратора (только в закрытом `.env`) |
@@ -152,6 +153,25 @@ sudo systemctl enable --now tik-tok-bot
 `LOG_FILE`, `TEMP_DIR`, `RATE_LIMIT_FILE`, `ALLOWED_USERS_FILE` считаются от каталога проекта (каталог `main.py`), а не от текущего каталога запуска: бот можно запускать из любого места. Абсолютный путь из переменной берётся как есть. При первом старте после v0.4.2 файлы `rate_limit.json` и `allowed_users.json` из каталога запуска копируются в каталог проекта (старые не удаляются).
 
 `MAX_FILE_SIZE_MB` по умолчанию `100`. Облачный Bot API Telegram отправляет файлы не больше 50 МБ, поэтому значения выше 50 работают только с локальным Bot API server (`api_url`): иначе видео скачается, но `send_video` вернёт ошибку «file is too big». Если бот работает через облачный API, лимит выше 50 практического смысла не имеет.
+
+### Локальный Bot API server (файлы больше 50 МБ)
+
+Облачный Bot API ограничивает отправку файлов 50 МБ на уровне API: ни `send_video`,
+ни `send_document` не помогают. Чтобы бот отдавал видео крупнее, поднимите рядом
+официальный [telegram-bot-api](https://github.com/tdlib/telegram-bot-api)
+в режиме `--local` (лимит отправки — до 2000 МБ) и укажите его адрес:
+
+```bash
+telegram-bot-api --local --api-id=<ID> --api-hash=<HASH> --http-port=8081
+# в .env бота:
+TELEGRAM_API_URL=http://127.0.0.1:8081
+MAX_FILE_SIZE_MB=100
+```
+
+`api_id`/`api_hash` получают на https://my.telegram.org (Development Tools →
+создать приложение, платформа Bot / Server). Перед переключением бота на локальный
+сервер его нужно один раз разлогинить в облаке (метод `logOut`), иначе два сервера
+конфликтуют за обновления. Рабочая обвязка на телефоне описана в `phone/docs`.
 
 ## Управление доступом
 
