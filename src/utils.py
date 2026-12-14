@@ -2,8 +2,11 @@ import ipaddress
 import json
 import logging
 import math
+import os
 import re
+import shutil
 import socket
+import subprocess
 import threading
 import time
 from functools import wraps
@@ -279,6 +282,193 @@ def detect_video_container(file_path) -> str | None:
 
 def is_valid_mp4(file_path) -> bool:
     return detect_video_container(file_path) == "mp4"
+
+
+# --- Метаданные видео ---------------------------------------------------------
+# Локальный Bot API server (telegram-bot-api --local) не разбирает файл сам:
+# в Client::get_input_video он берёт duration/width/height только из параметров
+# запроса. Облачный api.telegram.org извлекал их сам, а локальный - нет, и
+# видео уходило в чат с 0:00 и без обложки. Поэтому бот достаёт метаданные из
+# файла сам: mp4 читаем напрямую (без внешних утилит), для остальных контейнеров
+# пробуем ffprobe, обложку делает ffmpeg (если он есть в PATH).
+
+def _iter_mp4_boxes(f, start: int, end: int):
+    """Обходит ISO-BMFF боксы (ftyp/moov/trak/...) в диапазоне файла.
+
+    Возвращает (тип, начало содержимого, конец содержимого). Битый/обрезанный
+    бокс молча завершает обход: метаданные - необязательное украшение отправки.
+    """
+    pos = start
+    while pos + 8 <= end:
+        f.seek(pos)
+        header = f.read(8)
+        if len(header) < 8:
+            return
+        size = int.from_bytes(header[:4], "big")
+        box_type = header[4:8]
+        header_size = 8
+        if size == 1:
+            ext = f.read(8)
+            if len(ext) < 8:
+                return
+            size = int.from_bytes(ext, "big")
+            header_size = 16
+        elif size == 0:
+            size = end - pos
+        if size < header_size:
+            return
+        yield box_type, pos + header_size, min(pos + size, end)
+        pos += size
+
+
+def _parse_mp4_mvhd(f, start: int) -> dict:
+    """Длительность из mvhd: timescale и duration (units timescale)."""
+    f.seek(start)
+    head = f.read(4)
+    if len(head) < 4:
+        return {}
+    version = head[0]
+    if version == 1:
+        f.seek(8 + 8, 1)  # creation, modification
+        timescale = int.from_bytes(f.read(4), "big")
+        duration = int.from_bytes(f.read(8), "big")
+    else:
+        f.seek(4 + 4, 1)
+        timescale = int.from_bytes(f.read(4), "big")
+        duration = int.from_bytes(f.read(4), "big")
+        if duration == 0xFFFFFFFF:  # «длительность неизвестна»
+            duration = 0
+    if not timescale or not duration:
+        return {}
+    seconds = max(1, round(duration / timescale))
+    return {"duration": seconds}
+
+
+def _parse_mp4_tkhd(f, start: int) -> tuple[int, int]:
+    """Ширина и высота из tkhd (16.16 fixed point). У аудио-трека обе нулевые."""
+    f.seek(start)
+    head = f.read(4)
+    if len(head) < 4:
+        return 0, 0
+    version = head[0]
+    # version+flags(4) + creation/modification/track_id/reserved/duration:
+    # v0 - 20 байт, v1 - 32; затем reserved(8)+layer+alt_group+volume+reserved(8)=16,
+    # матрица преобразования(36) - итого до ширины 72 (v0) или 84 (v1).
+    fields_size = 32 if version == 1 else 20
+    f.seek(start + 4 + fields_size + 16 + 36)
+    raw = f.read(8)
+    if len(raw) < 8:
+        return 0, 0
+    width = int.from_bytes(raw[:4], "big") >> 16
+    height = int.from_bytes(raw[4:], "big") >> 16
+    return width, height
+
+
+def parse_mp4_metadata(file_path) -> dict:
+    """duration/width/height из mp4 по содержимому (moov может быть в конце файла)."""
+    meta: dict[str, int] = {}
+    try:
+        file_size = os.path.getsize(file_path)
+        with open(file_path, 'rb') as f:
+            moov = None
+            for box_type, start, end in _iter_mp4_boxes(f, 0, file_size):
+                if box_type == b'moov':
+                    moov = (start, end)
+                    break
+            if moov is None:
+                return meta
+            for box_type, start, _ in _iter_mp4_boxes(f, *moov):
+                if box_type == b'mvhd':
+                    meta.update(_parse_mp4_mvhd(f, start))
+                    break
+            for box_type, start, end in _iter_mp4_boxes(f, *moov):
+                if box_type != b'trak':
+                    continue
+                width = height = 0
+                for sub_type, sub_start, _ in _iter_mp4_boxes(f, start, end):
+                    if sub_type == b'tkhd':
+                        width, height = _parse_mp4_tkhd(f, sub_start)
+                        break
+                if width and height:  # пропускаем аудио-дорожки с нулевыми размерами
+                    meta["width"] = width
+                    meta["height"] = height
+                    break
+    except (OSError, ValueError):
+        return {}
+    return meta
+
+
+def _ffprobe_video_metadata(file_path) -> dict:
+    """Последний шанс для webm/mkv (и нестандартных mp4): ffprobe из PATH."""
+    exe = shutil.which("ffprobe")
+    if not exe:
+        return {}
+    try:
+        result = subprocess.run(
+            [
+                exe, "-v", "error", "-select_streams", "v:0",
+                "-show_entries", "format=duration:stream=width,height",
+                "-of", "json", str(file_path),
+            ],
+            capture_output=True, timeout=15, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    if result.returncode != 0:
+        return {}
+    try:
+        data = json.loads(result.stdout.decode("utf-8", "replace"))
+    except (ValueError, AttributeError):
+        return {}
+    meta: dict[str, int] = {}
+    duration = (data.get("format") or {}).get("duration")
+    if duration:
+        try:
+            meta["duration"] = max(1, round(float(duration)))
+        except (TypeError, ValueError):
+            pass
+    streams = data.get("streams") or []
+    if streams:
+        width = streams[0].get("width") or 0
+        height = streams[0].get("height") or 0
+        if width and height:
+            meta["width"] = int(width)
+            meta["height"] = int(height)
+    return meta
+
+
+def get_video_metadata(file_path) -> dict:
+    """duration/width/height видеофайла для send_video; отсутствующие ключи не включаются."""
+    meta = parse_mp4_metadata(file_path)
+    if not {"duration", "width", "height"} <= meta.keys():
+        probe = _ffprobe_video_metadata(file_path)
+        for key in ("duration", "width", "height"):
+            if key not in meta and probe.get(key):
+                meta[key] = probe[key]
+    return meta
+
+
+def make_video_thumbnail(file_path) -> bytes | None:
+    """JPEG-обложка (первый кадр, до 320 px по ширине) через ffmpeg; None - нет ffmpeg/кадра."""
+    exe = shutil.which("ffmpeg")
+    if not exe:
+        return None
+    try:
+        result = subprocess.run(
+            [
+                exe, "-v", "error", "-i", str(file_path),
+                "-frames:v", "1", "-vf", "scale=320:-2", "-q:v", "5",
+                "-f", "image2pipe", "-vcodec", "mjpeg", "-",
+            ],
+            capture_output=True, timeout=20, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    data = result.stdout
+    # Telegram требует JPEG не больше 200 КБ.
+    if result.returncode != 0 or not data or len(data) > 200 * 1024:
+        return None
+    return data
 
 
 # Сигнатуры аудиоконтейнеров по первым байтам: ID3-тег (mp3), кадр MPEG (mp3),

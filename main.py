@@ -1,3 +1,4 @@
+import io
 import re
 import signal
 import threading
@@ -35,10 +36,12 @@ from src.utils import (
     detect_audio_container,
     detect_video_container,
     extract_url,
+    get_video_metadata,
     grant_access,
     is_admin,
     is_safe_video_url,
     list_allowed_users,
+    make_video_thumbnail,
     rate_limit,
     revoke_access,
 )
@@ -275,13 +278,24 @@ def _build_caption(media_info: dict, is_audio: bool) -> str:
 
 
 def _send_video(message, media_path, media_info: dict) -> None:
+    # Локальный Bot API server не определяет метаданные сам (см. utils):
+    # без duration/width/height видео приходит в чат с 0:00 и без обложки.
+    metadata = get_video_metadata(media_path)
+    kwargs = {
+        "caption": _build_caption(media_info, is_audio=False),
+        "supports_streaming": True,
+        "timeout": 60,
+    }
+    if metadata.get("duration"):
+        kwargs["duration"] = int(metadata["duration"])
+    if metadata.get("width") and metadata.get("height"):
+        kwargs["width"] = int(metadata["width"])
+        kwargs["height"] = int(metadata["height"])
+    thumbnail = make_video_thumbnail(media_path)
+    if thumbnail:
+        kwargs["thumbnail"] = telebot.types.InputFile(io.BytesIO(thumbnail), file_name="thumbnail.jpg")
     with open(media_path, 'rb') as vf:
-        bot.send_video(
-            message.chat.id, vf,
-            caption=_build_caption(media_info, is_audio=False),
-            supports_streaming=True,
-            timeout=60,
-        )
+        bot.send_video(message.chat.id, vf, **kwargs)
 
 
 def _send_audio(message, media_path, media_info: dict) -> None:

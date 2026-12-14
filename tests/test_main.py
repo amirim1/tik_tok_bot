@@ -33,6 +33,7 @@ class FakeBot:
         self.replies = []
         self.edits = []
         self.sent = []
+        self.video_kwargs = []
         self.audios = []
         self.status_id = 900
 
@@ -46,6 +47,7 @@ class FakeBot:
 
     def send_video(self, chat_id, vf, **kwargs):
         self.sent.append(os.path.basename(vf.name))
+        self.video_kwargs.append(kwargs)
 
     def send_audio(self, chat_id, af, **kwargs):
         self.audios.append((os.path.basename(af.name), kwargs))
@@ -189,6 +191,30 @@ class TestVideoContainer:
         assert bot.sent == []
         assert "некорректный файл" in bot.edits[-1]
         assert list(directory.glob("*.mp4")) == []
+
+    def test_video_metadata_passed_to_send_video(self, monkeypatch, tmp_path):
+        # Локальный Bot API server сам duration/width/height не определяет:
+        # бот обязан передать их в send_video, иначе в чате будет 0:00.
+        def box(box_type, payload):
+            return (8 + len(payload)).to_bytes(4, "big") + box_type + payload
+
+        mvhd = box(b'mvhd', b'\x00' * 4 + b'\x00' * 8 + (1000).to_bytes(4, "big") + (125000).to_bytes(4, "big"))
+        tkhd = box(b'tkhd', b'\x00' * 4 + b'\x00' * 20 + b'\x00' * 16 + b'\x00' * 36
+                   + (1080 << 16).to_bytes(4, "big") + (1920 << 16).to_bytes(4, "big"))
+        content = (box(b'ftyp', b'mp42' + b'\x00' * 4)
+                   + box(b'moov', mvhd + box(b'trak', tkhd)))
+        bot, _ = self._run_download(monkeypatch, tmp_path, content)
+        kwargs = bot.video_kwargs[0]
+        assert kwargs["duration"] == 125
+        assert kwargs["width"] == 1080
+        assert kwargs["height"] == 1920
+
+    def test_no_metadata_omits_optional_kwargs(self, monkeypatch, tmp_path):
+        bot, _ = self._run_download(monkeypatch, tmp_path, b'\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00')
+        kwargs = bot.video_kwargs[0]
+        assert "duration" not in kwargs
+        assert "width" not in kwargs
+        assert "thumbnail" not in kwargs
 
 
 class TestAudioPipeline:

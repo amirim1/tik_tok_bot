@@ -367,3 +367,73 @@ class TestVkAudioDetection:
         utils.cleanup_old_files(max_age_minutes=5)
         assert not old.exists()
         assert new.exists()
+
+
+def _mp4_box(box_type: bytes, payload: bytes) -> bytes:
+    return (8 + len(payload)).to_bytes(4, "big") + box_type + payload
+
+
+def _mp4_mvhd(timescale: int, duration: int, version: int = 0) -> bytes:
+    if version == 1:
+        body = b'\x01' + b'\x00' * 3 + b'\x00' * 16 + timescale.to_bytes(4, "big") + duration.to_bytes(8, "big")
+    else:
+        body = b'\x00' * 4 + b'\x00' * 8 + timescale.to_bytes(4, "big") + duration.to_bytes(4, "big")
+    return _mp4_box(b'mvhd', body)
+
+
+def _mp4_tkhd(width: int, height: int, version: int = 0) -> bytes:
+    # version+flags(4) + поля времени/трека + reserved/layer/volume(16) + матрица(36)
+    fields = b'\x00' * (32 if version == 1 else 20)
+    body = (
+        bytes([version]) + b'\x00' * 3 + fields + b'\x00' * 16 + b'\x00' * 36
+        + (width << 16).to_bytes(4, "big") + (height << 16).to_bytes(4, "big")
+    )
+    return _mp4_box(b'tkhd', body)
+
+
+def _make_mp4(timescale=1000, duration=125000, width=1080, height=1920, version=0) -> bytes:
+    ftyp = _mp4_box(b'ftyp', b'mp42' + b'\x00' * 4)
+    audio_track = _mp4_box(b'trak', _mp4_tkhd(0, 0, version))
+    video_track = _mp4_box(b'trak', _mp4_tkhd(width, height, version))
+    moov = _mp4_box(b'moov', _mp4_mvhd(timescale, duration, version) + audio_track + video_track)
+    return ftyp + moov
+
+
+class TestMp4Metadata:
+    def test_parses_duration_and_video_track_size(self, tmp_path):
+        f = tmp_path / "v.mp4"
+        f.write_bytes(_make_mp4())
+        assert utils.parse_mp4_metadata(f) == {"duration": 125, "width": 1080, "height": 1920}
+
+    def test_version1_mvhd_and_tkhd(self, tmp_path):
+        f = tmp_path / "v.mp4"
+        f.write_bytes(_make_mp4(timescale=600, duration=600 * 45, width=720, height=1280, version=1))
+        assert utils.parse_mp4_metadata(f) == {"duration": 45, "width": 720, "height": 1280}
+
+    def test_moov_at_end_of_file(self, tmp_path):
+        f = tmp_path / "v.mp4"
+        f.write_bytes(_mp4_box(b'ftyp', b'mp42' + b'\x00' * 4) + _mp4_box(b'mdat', b'\x00' * 4096)
+                      + _mp4_box(b'moov', _mp4_mvhd(1000, 3000) + _mp4_box(b'trak', _mp4_tkhd(640, 480))))
+        assert utils.parse_mp4_metadata(f) == {"duration": 3, "width": 640, "height": 480}
+
+    def test_short_video_rounds_up_to_one_second(self, tmp_path):
+        f = tmp_path / "v.mp4"
+        f.write_bytes(_make_mp4(timescale=1000, duration=200))
+        assert utils.parse_mp4_metadata(f)["duration"] == 1
+
+    def test_garbage_returns_empty(self, tmp_path):
+        f = tmp_path / "v.mp4"
+        f.write_bytes(b"<html>not a video</html>")
+        assert utils.parse_mp4_metadata(f) == {}
+
+    def test_truncated_box_does_not_crash(self, tmp_path):
+        f = tmp_path / "v.mp4"
+        f.write_bytes(_mp4_box(b'ftyp', b'mp42' + b'\x00' * 4) + b'\x00\x00\x00\xffmoov')
+        assert utils.parse_mp4_metadata(f) == {}
+
+    def test_ffprobe_fallback_when_no_ffprobe(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(utils.shutil, "which", lambda name: None)
+        f = tmp_path / "v.webm"
+        f.write_bytes(b'\x1aE\xdf\xa3' + b'\x00' * 64)
+        assert utils.get_video_metadata(f) == {}
+        assert utils.make_video_thumbnail(f) is None
