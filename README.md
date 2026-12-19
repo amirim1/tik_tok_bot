@@ -7,7 +7,7 @@
 Telegram-бот «Медиа-скачиватель»: видео и музыка из ссылок — прямо в Telegram.
 
 ![CI](https://github.com/amirim1/tik_tok_bot/actions/workflows/ci.yml/badge.svg)
-![Version](https://img.shields.io/badge/version-0.5.0-blue)
+![Version](https://img.shields.io/badge/version-0.6.0-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
 ## Возможности
